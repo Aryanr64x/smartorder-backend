@@ -17,3 +17,6 @@ class QueryRequest(BaseModel):
     # against the table before scoping retrieval. See tenancy.py.
     table_id: Optional[int] = None
     restaurant_id: Optional[int] = None
+    # Ids of the dishes on screen in the latest bot reply, in display order, so
+    # "tell me about the second one" can be resolved. See dish_match.resolve.
+    shown_item_ids: List[int] = []

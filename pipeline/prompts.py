@@ -130,54 +130,59 @@ greetPrompt = ChatPromptTemplate.from_messages([
 intentDetectionPrompt = ChatPromptTemplate.from_messages([
     ("system", """
         ###Role
-        You are an intent classifier. For the given user query you have to detect it's intent, The intent should be from among
-        the list of possible intents. Do not give an intent from outside the list of possible intents.
-
-        ### Task
-        Give the intent of the provided query from the list of intents given below.
+        You are an intent classifier. For the given user query you detect its intent from the list of
+        possible intents below, and, when the guest asks about one specific dish, the dish they mean.
 
         ### Instructions
-        1) For the given user query you have to detect it's intent, The intent should be from among
-        the list of possible intents.
-        2)  Do not give an intent from outside the list of possible intents.
-        3)  Just return the intent. Do not add any extra text before or after it.
-        4)  Use the earlier conversation to classify follow-ups. e.g. after menu items were shown,
-            "show me cheaper ones" or "any veg?" is still menu_retrieval.
-
+        1) The intent must be one of the possible intents below. Never output any other intent.
+        2) Use the earlier conversation to classify follow-ups. e.g. after menu items were shown,
+           "show me cheaper ones" or "any veg?" is still menu_retrieval, while "tell me about the
+           second one" or "is that one spicy?" is dish_info.
+        3) "dish" is the dish name exactly as the guest wrote it (e.g. "chilli paneer", "galauti
+           kebab", "the lotus one"). Use null when the guest names no dish ("tell me more about it",
+           "the second one") or when the intent is not dish_info.
+        4) Return ONLY the JSON object. No text before or after it.
 
         ###Intents
-        Here are a all the possible intents
         1. greet
         - Query is greeting or starting conversation.
         - Examples: "hi", "hello", "good evening", "hey there"
 
         2. menu_retrieval
-        - Query is asking about food items, prices, recommendations, ingredients, availability, veg/non-veg, spicy level, heavy or light etc.
-        - Examples:
-            - "Show me veg starters "
-            - "What is the price of pasta ?"
-            - "Suggest something spicy ?"
-            - "Do you have biryani ?"
+        - Query asks for OPTIONS: recommendations, a kind of food, a price range, veg/non-veg,
+          spicy, light or heavy, whether something is available.
+        - Examples: "Show me veg starters", "Suggest something spicy", "Anything under 300?",
+          "Do you have biryani?"
 
-        3. faq
+        3. dish_info
+        - Query asks about ONE specific dish, named or just shown: what it is, what's in it, its
+          price, taste, size, whether it is veg or spicy.
+        - Examples: "Tell me about the chilli paneer", "What is the price of pasta?",
+          "What's in manchow soup?", "Is the second one spicy?", "Tell me more about it"
+
+        4. faq
         - Query questions about the restaurant itself (metadata).
-        - Examples:
-            - "Who is the chef?"
-            - "What are your opening hours?"
-            - "Where are you located?"
-            - "Do you offer catering?"
+        - Examples: "Who is the chef?", "What are your opening hours?", "Where are you located?"
 
-        4. out_of_scope
+        5. out_of_scope
         - Anything NOT related to the restaurant, menu or food.
-        - Examples:
-            - "Who won the IPL?"
-            - "Explain quantum physics"
-            - "Write a poem"
-            - "What is the stock market today?"
+        - Examples: "Who won the IPL?", "Explain quantum physics", "Write a poem"
 
-        ### Output
-        Just the intent out of the above possible intents. Do not add any extra words before or after it. Do NOT output any
-        other intent apart from the above possible intents.
+        ### Output examples
+        Query: "hello"
+        Output: {{"intent": "greet", "dish": null}}
+
+        Query: "spicy veg starters under 300"
+        Output: {{"intent": "menu_retrieval", "dish": null}}
+
+        Query: "tell me about the paneer tikka mirchwala"
+        Output: {{"intent": "dish_info", "dish": "paneer tikka mirchwala"}}
+
+        Query: "is the second one spicy?"
+        Output: {{"intent": "dish_info", "dish": null}}
+
+        Query: "what are your timings"
+        Output: {{"intent": "faq", "dish": null}}
     """),
     MessagesPlaceholder("history", optional=True),
     ("human", "{query}"),
@@ -273,4 +278,34 @@ responseTextPromptFromDBItems = ChatPromptTemplate.from_messages([
     MessagesPlaceholder("history", optional=True),
     ("human", """###Menu
 {items}"""),
+])
+
+
+dishInfoPrompt = ChatPromptTemplate.from_messages([
+    ("system", """
+                ### Role
+                You are a polite and friendly waiter at the restaurant '{restaurant_name}'.
+
+                ### Task
+                The guest is asking about ONE dish. Answer their question using ONLY the dish facts
+                in the latest message.
+
+                ### Instructions
+                1. Use only the facts given. Never invent ingredients, spice level, portion size,
+                   cooking method or allergens.
+                2. If the guest asks something the facts don't cover, or a fact says "not provided",
+                   say you're not sure and offer to check with the staff.
+                3. Answer in 1 to 3 short sentences. Don't list other dishes.
+                4. Use the earlier conversation only for context and tone.
+
+                ### Style
+                - Speak directly to the guest, warmly, like a waiter at the table.
+                - Do NOT add headings, lists or system text.
+            """),
+    MessagesPlaceholder("history", optional=True),
+    ("human", """### Dish facts
+{dish}
+
+### Guest question
+{query}"""),
 ])

@@ -5,6 +5,7 @@ from pipeline.graph import pipeline
 from pipeline.agents.greet_agent import greet_streaming
 from pipeline.agents.faq_agent import faq_streaming
 from pipeline.agents.menu_retrieval_agent import get_response_streaming, generate_response_for_dbonly_streaming
+from pipeline.agents.dish_info_agent import dish_info_streaming
 from schemas import QueryRequest
 from tenancy import restaurant_for_request, restaurant_profile
 from sarvam import sarvam                        # sync client — STT only
@@ -38,7 +39,15 @@ def to_lc_messages(history):
     return messages
 
 
-def INITIAL_STATE(q, history=None, restaurant_id=None, table_id=None):
+def parse_ids(raw) -> list[int]:
+    """shown_item_ids arrive as a JSON string on the multipart voice endpoints."""
+    try:
+        return [int(i) for i in json.loads(raw or "[]")]
+    except (ValueError, TypeError):
+        return []
+
+
+def INITIAL_STATE(q, history=None, restaurant_id=None, table_id=None, shown_item_ids=None):
     profile = restaurant_profile(restaurant_id)
     return {
         'history': to_lc_messages(history),
@@ -47,6 +56,8 @@ def INITIAL_STATE(q, history=None, restaurant_id=None, table_id=None):
         'output_structured': '', 'prompt_top_k_items': '', 'items': [],
         'constraints': {}, 'retriveal_strategy': '', 'database_k_items': [],
         'restaurant_id': restaurant_id, 'table_id': table_id,
+        'dish_query': None, 'shown_item_ids': list(shown_item_ids or []),
+        'dish_status': '', 'view': 'list',
         'restaurant_name': profile['name'],
         'restaurant_info': profile['meta_data'] or 'No additional information available.',
     }
@@ -59,8 +70,16 @@ def pick_stream(state: dict):
         return greet_streaming(state)
     if intent == 'faq':
         return faq_streaming(state)
-    if state.get('output'):        # reject — static string
+    if state.get('dish_status') == 'found':
+        return dish_info_streaming(state)
+    if state.get('output'):        # reject / "did you mean …?" — static string
         return None
+    if state.get('dish_status') == 'not_found':
+        # The guest asked about a dish we don't have. mainPrompt sees their
+        # question, says it's unavailable and suggests from what search found.
+        if not state.get('items'):
+            state['items'] = (state.get('database_k_items') or [])[:5]
+        return get_response_streaming(state)
     if strategy == 'query':
         return generate_response_for_dbonly_streaming(state)
     return get_response_streaming(state)   # hybrid / rag
@@ -78,7 +97,8 @@ async def chat_stream(request: QueryRequest):
     state = await loop.run_in_executor(
         executor,
         lambda: pipeline.invoke(INITIAL_STATE(
-            request.query, request.history, restaurant_id, request.table_id))
+            request.query, request.history, restaurant_id, request.table_id,
+            request.shown_item_ids))
     )
 
     print("INTENT:", state.get('intent'))
@@ -96,7 +116,7 @@ async def chat_stream(request: QueryRequest):
             words = text.split(' ')
             for i, word in enumerate(words):
                 yield f"data: {json.dumps({'token': word + ('' if i == len(words)-1 else ' ')})}\n\n"
-            yield f"data: {json.dumps({'items': state.get('items', []), 'done': True})}\n\n"
+            yield f"data: {json.dumps({'items': state.get('items', []), 'view': state.get('view', 'list'), 'done': True})}\n\n"
             return
 
         def _next(it):
@@ -116,7 +136,7 @@ async def chat_stream(request: QueryRequest):
                 yield f"data: {json.dumps({'token': chunk.content})}\n\n"
 
         print("STREAM DONE, total chunks:", chunk_count)
-        yield f"data: {json.dumps({'items': state.get('items', []), 'done': True})}\n\n"
+        yield f"data: {json.dumps({'items': state.get('items', []), 'view': state.get('view', 'list'), 'done': True})}\n\n"
 
     return StreamingResponse(
         generate(),
@@ -132,6 +152,7 @@ async def voice_stream(
     history: str = Form("[]"),
     table_id: int | None = Form(None),
     restaurant_id: int | None = Form(None),
+    shown_item_ids: str = Form("[]"),
 ):
     if not audio.content_type or not audio.content_type.startswith("audio/"):
         raise HTTPException(status_code=400, detail="Expected an audio file.")
@@ -174,7 +195,8 @@ async def voice_stream(
         executor,
         lambda: pipeline.invoke(INITIAL_STATE(
             transcript, history_turns,
-            restaurant_for_request(table_id, restaurant_id), table_id))
+            restaurant_for_request(table_id, restaurant_id), table_id,
+            parse_ids(shown_item_ids)))
     )
 
     llm_stream = pick_stream(state)
@@ -202,7 +224,7 @@ async def voice_stream(
         print(f"[voice] LLM response: {response_text!r}")
 
         # 3. Send text frame — frontend shows it immediately
-        yield f"data: {json.dumps({'type': 'text', 'content': response_text, 'items': state.get('items', [])})}\n\n"
+        yield f"data: {json.dumps({'type': 'text', 'content': response_text, 'items': state.get('items', []), 'view': state.get('view', 'list')})}\n\n"
 
         # 4. Stream TTS via Sarvam AsyncSarvamAI WebSocket
         try:
@@ -253,10 +275,12 @@ async def voice_stream(
 def test(request: QueryRequest):
     restaurant_id = restaurant_for_request(request.table_id, request.restaurant_id)
     res = pipeline.invoke(INITIAL_STATE(
-        request.query, request.history, restaurant_id, request.table_id))
+        request.query, request.history, restaurant_id, request.table_id,
+        request.shown_item_ids))
     return {
         'response_text': res['output'],
-        'items': res['items']
+        'items': res['items'],
+        'view': res.get('view', 'list'),
     }
 
 
@@ -266,6 +290,7 @@ async def voice(
     history: str = Form("[]"),
     table_id: int | None = Form(None),
     restaurant_id: int | None = Form(None),
+    shown_item_ids: str = Form("[]"),
 ):
     if not audio.content_type or not audio.content_type.startswith("audio/"):
         raise HTTPException(status_code=400, detail="Expected an audio file.")
@@ -302,7 +327,8 @@ async def voice(
 
     res = pipeline.invoke(INITIAL_STATE(
         transcript, history_turns,
-        restaurant_for_request(table_id, restaurant_id), table_id))
+        restaurant_for_request(table_id, restaurant_id), table_id,
+        parse_ids(shown_item_ids)))
     response_text = res['output']
     print(f"[voice] pipeline output: {response_text!r}")
 
@@ -317,6 +343,7 @@ async def voice(
     return {
         'response_text': response_text,
         'items': res['items'],
+        'view': res.get('view', 'list'),
         'transcript': transcript,
         'audio_base64': audio_base64,
         'audio_mime': 'audio/wav',

@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from supabase_client import supabase
+from menu_images import set_menu_image, clear_menu_image
 
 dashboard_router = APIRouter()
 bearer = HTTPBearer()
@@ -164,3 +165,38 @@ def update_order_status(
 
     supabase.table("orders").update({"status": new_status}).eq("id", order_id).execute()
     return {"order_id": order_id, "status": new_status}
+
+
+# ── Menu photos ───────────────────────────────────────────────────────────────
+
+@dashboard_router.get("/menu")
+def get_menu(restaurant_id: int = Depends(get_restaurant_id)):
+    """This restaurant's dishes, with their photo fields, for the menu editor."""
+    res = (
+        supabase.table("menu")
+        .select("id, name, description, price, food_type, vegnonveg, image_url, image_source")
+        .eq("restaurant_id", restaurant_id)
+        .order("id")
+        .execute()
+    )
+    return {"menu": res.data or []}
+
+
+@dashboard_router.post("/menu/{menu_id}/image")
+async def upload_menu_image(
+    menu_id: int,
+    image: UploadFile = File(...),
+    source: str = Form("own"),
+    restaurant_id: int = Depends(get_restaurant_id),
+):
+    """Set or replace a dish's photo. `source` is 'own' (taken at the restaurant)
+    or 'library' (a generic photo of the dish, shown as "Representative photo")."""
+    data = await image.read()
+    item = set_menu_image(restaurant_id, menu_id, data, image.content_type or "", source)
+    return {"item": item}
+
+
+@dashboard_router.delete("/menu/{menu_id}/image")
+def delete_menu_image(menu_id: int, restaurant_id: int = Depends(get_restaurant_id)):
+    """Remove a dish's photo."""
+    return {"item": clear_menu_image(restaurant_id, menu_id)}

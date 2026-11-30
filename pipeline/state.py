@@ -27,3 +27,11 @@ class State(TypedDict):
     restaurant_name: str
     restaurant_info: str
     
+    # dish_info: the dish name the guest used (from the intent call), the ids of
+    # the dishes last shown on screen (sent by the frontend, display order), and
+    # how resolving went: "found" | "ambiguous" | "not_found".
+    dish_query: str
+    shown_item_ids: List[int]
+    dish_status: str
+    # How the frontend should show `items`: "list" (cards) or "detail" (one dish).
+    view: str
